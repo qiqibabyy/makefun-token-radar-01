@@ -1,13 +1,12 @@
 (function(){
 'use strict';
-const D=globalThis.RADAR_DATA,E=globalThis.RadarEngine;
+const D=globalThis.RADAR_DATA,E=globalThis.RadarEngine,Dashboard=E.dashboard;
 const $=id=>document.getElementById(id);
 if(!D || !E){$('load-error').hidden=false;return;}
 const money=(n,exact=false)=>n===null?'Not reported':exact?'$'+Math.round(n).toLocaleString('en-US'):'$'+(n>=1e9?(n / 1e9).toFixed(2)+'B':n>=1e6?(n / 1e6).toFixed(2)+'M':n>=1e3?(n / 1e3).toFixed(1)+'K':n.toFixed(0));
 const pct=n=>n===null?'—':(n>=0?'+':'')+n.toFixed(2)+'%';
 const ageText=n=>n===null?'Unknown':n<365?n+'d':(n / 365).toFixed(1)+'y';
 const short=n=>Math.round(n).toLocaleString('en-US');
-const compare=(a,b)=>a<b?-1:a>b?1:0;
 const initial={view:'pre',scope:'all',q:'',category:'',chain:'',min:0,growing:false,sort:'implied_value_usd',direction:-1,page:1,size:25};
 let state={...initial},saved;
 try{saved=new Set(JSON.parse(localStorage.getItem('signal-atlas-saved')|| '[]'));}catch(_){saved=new Set();}
@@ -33,7 +32,7 @@ for(const[key,value]of Object.entries(state))if(value !==initial[key])p.set(key,
 for(const[key,value]of Object.entries(extra))if(value)p.set(key,value);
 if($('detail').open && $('detail').dataset.slug && !('protocol'in extra))p.set('protocol',$('detail').dataset.slug);
 if($('model').open && !('model'in extra))p.set('model','1');
-try{history.replaceState(null,'',location.pathname+location.search+(p.size?'#'+p:''));}catch(_){/* file viewers may disable history */}
+try{history.replaceState(null,'',location.pathname+location.search+(p.size?'#'+p:''));}catch(_){/* history can be unavailable for local files */}
 }
 function readHash(){
 const p=new URLSearchParams(location.hash.slice(1));
@@ -57,32 +56,13 @@ function change(update){Object.assign(state,update,{page:1});syncControls();rend
 function reset(){change({q:'',category:'',chain:'',min:0,growing:false,scope:'all'});}
 function save(slug){
 saved.has(slug)?saved.delete(slug):saved.add(slug);
-try{localStorage.setItem('signal-atlas-saved',JSON.stringify([...saved].sort(compare)));}catch(_){/* saving remains available in this tab */}
+try{localStorage.setItem('signal-atlas-saved',JSON.stringify([...saved].sort(E.compare)));}catch(_){/* session state still works without storage */}
 renderTable();
 const button=$('detail-save');
 if(button && $('detail').dataset.slug===slug){button.textContent=saved.has(slug)?'★ Saved':'☆ Save protocol';button.setAttribute('aria-pressed',saved.has(slug));}
 }
-function filteredRows(){
-const q=state.q.trim().toLowerCase();
-return(state.view==='pre'?D.rows:D.live).filter(r=>
-(!q ||[r.name,r.slug,r.category || '',...r.chains].join(' ').toLowerCase().includes(q))
-&&(!state.category || r.category===state.category)&&(!state.chain || r.chains.includes(state.chain))
-&& r.tvl_usd>=state.min &&(!state.growing || r.change_7d !==null&& r.change_7d>0)
-&&(state.scope !=='saved'|| saved.has(r.slug))
-&&(state.view !=='pre'|| state.scope !=='watchlist'|| r.watchlist)
-&&(state.view !=='pre'|| state.scope !=='early'|| !r.watchlist));
-}
-function sortedRows(){
-const key=state.sort,list=filteredRows();
-return list.sort((a,b)=>{
-const x=key==='capital'?a.farm?.capital:a[key],y=key==='capital'?b.farm?.capital:b[key];
-if(x===null|| x===undefined)return y===null|| y===undefined?compare(a.slug,b.slug):1;
-if(y===null|| y===undefined)return -1;
-return(typeof x==='string'?compare(x.toLowerCase(),y.toLowerCase()):x - y)* state.direction || compare(a.slug,b.slug);
-});
-}
 function fillOptions(id,values,label){
-replace(id,node('option',{value:'',text:label}),[...new Set(values)].filter(Boolean).sort(compare).map(v=>node('option',{value:v,text:v})));
+replace(id,node('option',{value:'',text:label}),[...new Set(values)].filter(Boolean).sort(E.compare).map(v=>node('option',{value:v,text:v})));
 }
 function syncControls(){
 $('search').value=state.q;
@@ -104,12 +84,14 @@ const active=state.sort===key;
 return node('th',{scope:'col',class:numeric?'numeric':'','aria-sort':active?(state.direction===1?'ascending':'descending'):'none'},node('button',{type:'button',onclick:()=>change({sort:key,direction:active?-state.direction:key==='name'|| key==='rank'?1:-1}),text:label},node('span',{class:'sort-indicator','aria-hidden':'true',text:active?(state.direction===1?'↑':'↓'):''})));
 }
 function renderTable(){
-const live=state.view==='live',rows=sortedRows(),pages=Math.max(1,Math.ceil(rows.length / state.size));
-state.page=Math.min(state.page,pages);
-const start=(state.page - 1)* state.size,shown=rows.slice(start,start+state.size);
+const live=state.view==='live';
+const filtered=Dashboard.filterRows(live?D.live:D.rows,state,saved);
+const rows=Dashboard.sortRows(filtered,state.sort,state.direction);
+const {pages,page,start,shown}=Dashboard.paginateRows(rows,state.page,state.size);
+state.page=page;
 const topValue=D.rows[0].implied_value_usd;
 replace('table-head',node('tr',{},live?node('th',{scope:'col',text:'Token'}):headerCell('rank','#'),headerCell('name','Protocol'),node('th',{scope:'col',text:'Chains'}),headerCell('tvl_usd','TVL',true),headerCell('change_7d','7D change',true),live?null:headerCell('age_days','History',true),headerCell(live?'mcap_usd':'implied_value_usd',live?'Market cap':'Implied value',true),live?null:headerCell('capital','Farm budget',true),node('th',{scope:'col',text:'Actions',class:'sr-only'})));
-replace('table-body',shown.map(r=>node('tr',{'data-slug':r.slug,class:$('detail').dataset.slug===r.slug && $('detail').open?'selected':''},
+Dashboard.renderRows($('table-body'),shown,r=>node('tr',{'data-slug':r.slug,class:$('detail').dataset.slug===r.slug && $('detail').open?'selected':''},
 node('td',{class:'rank',text:live?r.symbol || 'ID':String(r.rank).padStart(2,'0')}),
 node('td',{},node('div',{class:'protocol-cell'},avatar(r),node('div',{},node('button',{class:'protocol-name',type:'button',onclick:()=>openDetail(r.slug),text:r.name}),node('div',{class:'protocol-meta'},r.category || 'Other',r.watchlist?node('span',{class:'watch-badge',text:'WATCHLIST'}):null)))),
 node('td',{class:'chain-cell',title:r.chains.join(', ')},r.chains[0]|| 'Unreported',r.chains.length>1?node('span',{text:'+'+(r.chains.length - 1)}):null),
@@ -119,7 +101,7 @@ live?null:node('td',{class:'numeric '+(r.age_days===null?'unknown':''),title:'Da
 node('td',{class:'numeric value-cell',title:money(live?r.mcap_usd:r.implied_value_usd,true)},node('span',{class:'value-number',text:money(live?r.mcap_usd:r.implied_value_usd)}),live?null:node('div',{class:'value-bar','aria-hidden':'true'},node('i',{style:'width:'+Math.max(3,r.implied_value_usd / topValue * 100)+'%'}))),
 live?null:node('td',{class:'numeric budget',text:'$'+r.farm.capital}),
 node('td',{class:'row-actions'},node('button',{class:'save-button'+(saved.has(r.slug)?' saved':''),'aria-label':(saved.has(r.slug)?'Unsave ':'Save ')+r.name,'aria-pressed':saved.has(r.slug),onclick:()=>save(r.slug),text:saved.has(r.slug)?'★':'☆'}),node('button',{class:'open-button','aria-label':'Open details for '+r.name,onclick:()=>openDetail(r.slug),text:'↗'}))
-)));
+));
 $('result-count').textContent=rows.length+' of '+(live?D.live.length:D.rows.length)+' records'+(state.scope==='saved'?' · saved':!live?' · '+rows.filter(r=>r.watchlist).length+'/'+D.watchlist.length+' watchlist':'');
 $('empty').hidden=rows.length !==0;document.querySelector('.table-wrap').hidden=!rows.length;
 $('page-range').textContent=rows.length?'Showing '+(start+1)+'–'+Math.min(start+state.size,rows.length)+' of '+rows.length:'0 results';
@@ -173,7 +155,7 @@ const assumptions=[
 ];
 dialog.replaceChildren(node('div',{class:'dialog-header'},node('div',{},node('div',{class:'eyebrow',text:'TRANSPARENT BY DESIGN / ATLAS 01'}),node('h2',{id:'model-title',text:'A model you can read.'}),node('div',{class:'detail-sub',text:'Every rank follows the same snapshot-derived formula.'})),node('button',{class:'close-button','aria-label':'Close value model',onclick:()=>dialog.close(),text:'×'})),
 node('div',{class:'model-body'},node('div',{class:'model-equation'},node('strong',{text:'Implied value'}),' = round(TVL × 0.25',node('br'),' × momentum × history × category × reach × drawdown risk)'),node('div',{class:'assumptions'},assumptions.map(([label,text])=>node('p',{},node('b',{text:label}),text))),
-node('h3',{text:'Category multipliers'}),node('div',{class:'category-multiples'},Object.keys(m.categories).sort(compare).map(c=>node('span',{text:c},node('b',{text:m.categories[c].toFixed(2)+'×'})))),
+node('h3',{text:'Category multipliers'}),node('div',{class:'category-multiples'},Object.keys(m.categories).sort(E.compare).map(c=>node('span',{text:c},node('b',{text:m.categories[c].toFixed(2)+'×'})))),
 node('div',{class:'model-sample'},node('b',{text:top.name+' / #'+top.rank}),node('br'),money(top.tvl_usd,true)+' × 0.25 × '+top.growth_multiplier.toFixed(4)+' × '+top.age_multiplier.toFixed(4)+' × '+top.category_multiplier.toFixed(2)+' × '+top.chain_multiplier.toFixed(2)+' × '+top.downside_risk_multiplier.toFixed(4),node('br'),'Result with full-precision factors: '+money(top.implied_value_usd,true)),
 node('p',{class:'fine-print',text:'Values are positive whole dollars, with ties resolved by slug. No names are used in scoring. The sealed snapshot does not establish launch probability, token supply, fees, eligibility or reward amounts. Farm budgets and hold windows are planning assumptions, not guaranteed qualification rules. No implied value is assigned to records with token evidence.'})));
 if(!dialog.open)dialog.showModal();dialog.scrollTop=0;writeHash({model:'1'});

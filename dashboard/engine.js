@@ -1,7 +1,4 @@
-/* Shared by Node's buildRadar and the offline page. No protocol-name score overrides.
-   TVL is a scale proxy, not revenue. Listing age is observed history, not proof of token absence.
-   Category discounts reflect capture assumptions; chain breadth is reach, not added TVL.
-   Farm budgets are planning estimates, not snapshot fees, supported assets or confirmed rewards. */
+/* Snapshot scoring and offline dashboard operations. */
 (function(){
 'use strict';
 const MODEL={
@@ -45,7 +42,32 @@ category_multiplier:c,chain_multiplier:h,
 implied_value_usd:Math.max(1,Math.round(p.tvl_usd * MODEL.base * g * a * c * h))};
 }
 
-// Per-transaction gas reserve in dollars; estimates deliberately broad, never live quotes.
+// Filtering, ordering, paging, and row rendering for the static dashboard.
+function filterRows(source,state,saved){
+const q=state.q.trim().toLowerCase();
+return source.filter(r=>(!q||[r.name,r.slug,r.category||'',...r.chains].join(' ').toLowerCase().includes(q))
+&&(!state.category||r.category===state.category)&&(!state.chain||r.chains.includes(state.chain))
+&&r.tvl_usd>=state.min&&(!state.growing||r.change_7d!==null&&r.change_7d>0)
+&&(state.scope!=='saved'||saved.has(r.slug))
+&&(state.view!=='pre'||state.scope!=='watchlist'||r.watchlist)
+&&(state.view!=='pre'||state.scope!=='early'||!r.watchlist));
+}
+function sortRows(rows,key,direction){
+return [...rows].sort((a,b)=>{
+const x=key==='capital'?a.farm?.capital:a[key],y=key==='capital'?b.farm?.capital:b[key];
+if(x===null||x===undefined)return y===null||y===undefined?compare(a.slug,b.slug):1;
+if(y===null||y===undefined)return -1;
+return(typeof x==='string'?compare(x.toLowerCase(),y.toLowerCase()):x-y)*direction||compare(a.slug,b.slug);
+});
+}
+function paginateRows(rows,page,size){
+const pages=Math.max(1,Math.ceil(rows.length/size)),current=Math.min(page,pages),start=(current-1)*size;
+return{pages,page:current,start,shown:rows.slice(start,start+size)};
+}
+function renderRows(tbody,rows,makeRow){
+tbody.replaceChildren(...rows.map(makeRow));
+}
+
 const GAS={Ethereum:8,Bitcoin:5,Base:1,Arbitrum:1,Optimism:1,Polygon:1,
 Solana:0.1,Sui:0.2,Algorand:0.1,Stellar:0.1,Tron:3,Binance:0.5,
 Flare:0.5,Monad:0.5,Ink:0.5,Plasma:0.5,Bittensor:0.5,Noble:0.2};
@@ -118,5 +140,6 @@ steps.push(step(`Monitor this ${name} route on ${chain} for ${hold} days; use th
 steps.push(step(`Test ${name}'s ${chain} exit with a small withdrawal, repay any debt first, then redeem shares or request the documented unlock. Save the receipt, capital recovered and fees in your farm log, and revoke unused token approvals when the wallet supports it. Payment and policy spending cannot be withdrawn.`,`reserve about $${gas * 2} for exit and approval cleanup; redemption fees and queues follow the app`,'15 minutes to request exit; finality, locks and issuer queues may add days'));
 return{steps,chain,capital,gas,hold_days:hold,route};
 }
-globalThis.RadarEngine={MODEL,ageDays,isPreToken,isEligible,valueOf,farmPlan,chainOf,routeOf};
+globalThis.RadarEngine={MODEL,ageDays,isPreToken,isEligible,valueOf,farmPlan,chainOf,routeOf,compare,
+dashboard:{filterRows,sortRows,paginateRows,renderRows}};
 })();
